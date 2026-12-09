@@ -74,10 +74,30 @@ def get_skipped_models(suite: str) -> frozenset[str]:
     return frozenset(flatten(skip.get("all"))) | frozenset(flatten((skip.get("device") or {}).get("xpu")))
 
 
-def get_emulate_precision_casts(suite: str) -> frozenset[str]:
-    """Return the models that request torch._inductor.config.emulate_precision_casts."""
-    models = _load_suite_yaml(suite).get("emulate_precision_casts") or []
-    return frozenset(str(m) for m in models)
+#: dtypes `emulate_precision_casts` applies to for a bare model-name entry
+#: (back-compat: the key used to be a flat list with no per-dtype scoping).
+_EMULATE_PRECISION_CASTS_ALL_DT = frozenset(
+    {"float16", "bfloat16", "amp_fp16", "amp_bf16"}
+)
+
+
+def get_emulate_precision_casts(suite: str) -> dict[str, frozenset[str]]:
+    """Return, per model, the dtypes that request
+    torch._inductor.config.emulate_precision_casts.
+
+    Each entry is either a bare model name -- applies to every reduced-precision
+    dtype (float16/bfloat16/amp_fp16/amp_bf16) -- or a model mapped to the list of
+    dtypes it actually needs the flag for, when only some of them do.
+    """
+    raw = _load_suite_yaml(suite).get("emulate_precision_casts") or []
+    result: dict[str, frozenset[str]] = {}
+    if isinstance(raw, dict):
+        for model, dtypes in raw.items():
+            result[str(model)] = frozenset(str(dt) for dt in (dtypes or []))
+    else:
+        for model in raw:
+            result[str(model)] = _EMULATE_PRECISION_CASTS_ALL_DT
+    return result
 
 
 @cache

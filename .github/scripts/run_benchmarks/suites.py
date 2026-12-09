@@ -132,14 +132,17 @@ class InductorSuite(BenchmarkSuite):
         # emulate_precision_casts yaml key (timm_models.py does), so translate it
         # here for that suite only. Limited to inference accuracy runs in reduced
         # precision (fp16/bf16, native and amp). Training already uses the math SDPA
-        # path, so it is untouched, as are fp32 and performance runs.
+        # path, so it is untouched, as are fp32 and performance runs. A model's entry
+        # scopes which of those dtypes actually need it (#6571): applying it to a
+        # dtype that was never broken is not a no-op, since the explicit tl.fma
+        # helpers pytorch#208459 introduced can themselves change numerics under the
+        # flag's forced fp_fusion=False.
         emulate_casts_flag = (
             "--inductor-config emulate_precision_casts=True"
             if task.suite == "huggingface"
             and task.mode == "inference"
             and task.scenario == "accuracy"
-            and task.dt in ("float16", "bfloat16", "amp_fp16", "amp_bf16")
-            and task.model in get_emulate_precision_casts(task.suite)
+            and task.dt in get_emulate_precision_casts(task.suite).get(task.model, frozenset())
             else ""
         )
 

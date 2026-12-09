@@ -79,12 +79,24 @@ batch_size:
 # so keep it when re-syncing from upstream. The upstream HuggingFace harness does
 # not read it; the XPU benchmark runner (.github/scripts/run_benchmarks) forwards
 # it as `--inductor-config emulate_precision_casts=True`, only for inference
-# accuracy runs of the listed models in float16/bfloat16/amp_fp16/amp_bf16 (not float32, training or performance).
-# It makes Inductor match eager autocast rounding semantics (see timm_models.yaml).
-# Workaround for intel/torch-xpu-ops#6293 (fp16, SDPA math decomposition rounding)
-# and #6424 (amp_bf16); remove the entry once those issues are fixed.
+# accuracy runs, and only for the dtypes listed per model below (not float32,
+# training or performance). It makes Inductor match eager autocast rounding
+# semantics (see timm_models.yaml). A bare model name (no dtype list) applies to
+# every reduced-precision dtype (float16/bfloat16/amp_fp16/amp_bf16); list the
+# dtypes explicitly to scope it narrower, as below.
+#
+# openai/whisper-tiny: workaround for intel/torch-xpu-ops#6293 (float16, SDPA math
+# decomposition rounding) and #6424 (amp_bf16); remove its entry once those are
+# fixed. Scoped to just those two dtypes, not bfloat16 or amp_fp16: enabling it
+# for plain bfloat16 regressed #6571/#352 once pytorch#208459 made the welford/
+# online-softmax helpers always use tl.fma (so they always contract, even though
+# the flag forces Triton's own enable_fp_fusion off) -- bfloat16 inference never
+# needed the flag (it passes without it before and after #208459), so it is
+# simply not on the list below.
 emulate_precision_casts:
-  - openai/whisper-tiny
+  openai/whisper-tiny:
+    - float16
+    - amp_bf16
 
 
 tolerance:
