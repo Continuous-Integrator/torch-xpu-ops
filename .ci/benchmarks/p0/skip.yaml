@@ -64,9 +64,25 @@ linux:
       inference:
         # OOM on 24 GB VRAM (BMG B60); large model skipped in torchbench.yaml
         - llama_v2_7b_16h
-      training: []
+        # batch.pt in pytorch/benchmark is a legacy (pre-1.6) pickle; torch.load
+        # now rejects weights_only=True for that format (#6527)
+        - functorch_maml_omniglot
+        - maml_omniglot
+      training:
+        # batch.pt in pytorch/benchmark is a legacy (pre-1.6) pickle; torch.load
+        # now rejects weights_only=True for that format (#6527)
+        - functorch_maml_omniglot
+        - maml_omniglot
     performance:
       inference:
         # OOM on 24 GB VRAM (BMG B60)
         - llama_v2_7b_16h
-      training: []
+        # batch.pt in pytorch/benchmark is a legacy (pre-1.6) pickle; torch.load
+        # now rejects weights_only=True for that format (#6527)
+        - functorch_maml_omniglot
+        - maml_omniglot
+      training:
+        # batch.pt in pytorch/benchmark is a legacy (pre-1.6) pickle; torch.load
+        # now rejects weights_only=True for that format (#6527)
+        - functorch_maml_omniglot
+        - maml_omniglot
