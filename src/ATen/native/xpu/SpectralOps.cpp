@@ -12,6 +12,7 @@
 #include <ATen/native/xpu/mkl/SpectralOps.h>
 #else
 #include <ATen/native/Resize.h>
+#include <ATen/native/SpectralOpsUtils.h>
 #include <ATen/ops/_fft_c2c_native.h>
 #include <ATen/ops/_fft_c2r_native.h>
 #include <ATen/ops/_fft_r2c_native.h>
@@ -55,6 +56,100 @@ bool use_sycl_spectral() {
   return enabled;
 }
 
+#if !defined(USE_ONEMKL_XPU)
+// Without oneMKL, FFT ops fall back to ATen's CPU implementation
+// (aten/src/ATen/native/mkl/SpectralOps.cpp), which neither supports
+// Half/BFloat16/ComplexHalf nor short-circuits an empty dim list the way the
+// XPU-native oneMKL path (mkl/SpectralOps.cpp) does. Reproduce both behaviors
+// here: clone on an empty dim list, and otherwise promote low-precision
+// inputs to float before crossing to the CPU.
+
+// c2c/c2r historically normalize after the transform result has been cast
+// back down to the caller's dtype; see the matching comment in
+// mkl/SpectralOps.cpp. Applying the real normalization before the demote
+// would normalize at the wider precision instead.
+const Tensor& demote_and_normalize(
+    Tensor& out,
+    ScalarType orig_dtype,
+    int64_t normalization,
+    IntArrayRef dim) {
+  auto norm_sizes = out.sizes();
+  out = out.to(orig_dtype);
+  return native::xpu::impl::_fft_apply_normalization(
+      out, normalization, norm_sizes, dim);
+}
+
+Tensor fft_c2c_cpu_fallback(
+    const Tensor& self,
+    IntArrayRef dim,
+    int64_t normalization,
+    bool forward) {
+  if (dim.empty()) {
+    return self.clone();
+  }
+  const auto orig_dtype = self.scalar_type();
+  auto promoted = native::xpu::impl::promote_fft_input(self);
+  const bool needs_demote = promoted.scalar_type() != orig_dtype;
+  auto out = native::_fft_c2c_mkl(
+                 promoted.to(Device(at::kCPU)),
+                 dim,
+                 needs_demote ? static_cast<int64_t>(fft_norm_mode::none)
+                              : normalization,
+                 forward)
+                 .to(Device(at::kXPU));
+  if (needs_demote) {
+    demote_and_normalize(out, orig_dtype, normalization, dim);
+  }
+  return out;
+}
+
+Tensor fft_c2r_cpu_fallback(
+    const Tensor& self,
+    IntArrayRef dim,
+    int64_t normalization,
+    int64_t last_dim_size) {
+  if (dim.empty()) {
+    return self.clone();
+  }
+  const auto orig_dtype = c10::toRealValueType(self.scalar_type());
+  auto promoted = native::xpu::impl::promote_fft_input(self);
+  const bool needs_demote =
+      c10::toRealValueType(promoted.scalar_type()) != orig_dtype;
+  auto out = native::_fft_c2r_mkl(
+                 promoted.to(Device(at::kCPU)),
+                 dim,
+                 needs_demote ? static_cast<int64_t>(fft_norm_mode::none)
+                              : normalization,
+                 last_dim_size)
+                 .to(Device(at::kXPU));
+  if (needs_demote) {
+    demote_and_normalize(out, orig_dtype, normalization, dim);
+  }
+  return out;
+}
+
+Tensor fft_r2c_cpu_fallback(
+    const Tensor& self,
+    IntArrayRef dim,
+    int64_t normalization,
+    bool onesided) {
+  if (dim.empty()) {
+    return self.clone();
+  }
+  const auto orig_dtype = self.scalar_type();
+  auto promoted = native::xpu::impl::promote_fft_input(self);
+  auto out = native::_fft_r2c_mkl(
+                 promoted.to(Device(at::kCPU)), dim, normalization, onesided)
+                 .to(Device(at::kXPU));
+  // Matches the XPU-native oneMKL path: bfloat16 promotes to float and
+  // reports a complex-float result, but half keeps reporting complex-half.
+  if (orig_dtype == ScalarType::Half) {
+    out = out.to(ScalarType::ComplexHalf);
+  }
+  return out;
+}
+#endif // !USE_ONEMKL_XPU
+
 } // anonymous namespace
 
 Tensor _fft_c2c_xpu(
@@ -71,9 +166,7 @@ Tensor _fft_c2c_xpu(
 #if defined(USE_ONEMKL_XPU)
   return native::xpu::_fft_c2c_mkl(self, dim, normalization, forward);
 #else
-  Tensor out_cpu = native::_fft_c2c_mkl(
-      self.to(Device(at::kCPU)), dim, normalization, forward);
-  return out_cpu.to(Device(at::kXPU));
+  return fft_c2c_cpu_fallback(self, dim, normalization, forward);
 #endif // USE_ONEMKL_XPU
 }
 
@@ -93,10 +186,9 @@ Tensor& _fft_c2c_xpu_out(
 #if defined(USE_ONEMKL_XPU)
   return native::xpu::_fft_c2c_mkl_out(self, dim, normalization, forward, out);
 #else
-  Tensor out_cpu = native::_fft_c2c_mkl(
-      self.to(Device(at::kCPU)), dim, normalization, forward);
-  at::native::resize_output(out, out_cpu.sizes());
-  out.copy_(out_cpu);
+  auto result = fft_c2c_cpu_fallback(self, dim, normalization, forward);
+  at::native::resize_output(out, result.sizes());
+  out.copy_(result);
   return out;
 #endif // USE_ONEMKL_XPU
 }
@@ -111,9 +203,7 @@ Tensor _fft_c2r_xpu(
 #if defined(USE_ONEMKL_XPU)
   return native::xpu::_fft_c2r_mkl(self, dim, normalization, last_dim_size);
 #else
-  Tensor out_cpu = native::_fft_c2r_mkl(
-      self.to(Device(at::kCPU)), dim, normalization, last_dim_size);
-  return out_cpu.to(Device(at::kXPU));
+  return fft_c2r_cpu_fallback(self, dim, normalization, last_dim_size);
 #endif // USE_ONEMKL_XPU
 }
 
@@ -129,10 +219,9 @@ Tensor& _fft_c2r_xpu_out(
   return native::xpu::_fft_c2r_mkl_out(
       self, dim, normalization, last_dim_size, out);
 #else
-  Tensor out_cpu = native::_fft_c2r_mkl(
-      self.to(Device(at::kCPU)), dim, normalization, last_dim_size);
-  at::native::resize_output(out, out_cpu.sizes());
-  out.copy_(out_cpu);
+  auto result = fft_c2r_cpu_fallback(self, dim, normalization, last_dim_size);
+  at::native::resize_output(out, result.sizes());
+  out.copy_(result);
   return out;
 #endif // USE_ONEMKL_XPU
 }
@@ -147,9 +236,7 @@ Tensor _fft_r2c_xpu(
 #if defined(USE_ONEMKL_XPU)
   return native::xpu::_fft_r2c_mkl(self, dim, normalization, onesided);
 #else
-  Tensor out_cpu = native::_fft_r2c_mkl(
-      self.to(Device(at::kCPU)), dim, normalization, onesided);
-  return out_cpu.to(Device(at::kXPU));
+  return fft_r2c_cpu_fallback(self, dim, normalization, onesided);
 #endif // USE_ONEMKL_XPU
 }
 
@@ -164,10 +251,9 @@ Tensor& _fft_r2c_xpu_out(
 #if defined(USE_ONEMKL_XPU)
   return native::xpu::_fft_r2c_mkl_out(self, dim, normalization, onesided, out);
 #else
-  Tensor out_cpu = native::_fft_r2c_mkl(
-      self.to(Device(at::kCPU)), dim, normalization, onesided);
-  at::native::resize_output(out, out_cpu.sizes());
-  out.copy_(out_cpu);
+  auto result = fft_r2c_cpu_fallback(self, dim, normalization, onesided);
+  at::native::resize_output(out, result.sizes());
+  out.copy_(result);
   return out;
 #endif // USE_ONEMKL_XPU
 }
