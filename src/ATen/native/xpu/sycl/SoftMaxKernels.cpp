@@ -1592,10 +1592,16 @@ void spatial_softmax_forward(
   auto outer_size = input.numel() / (inner_size * dim_size);
 
   constexpr int float4_size = sizeof(float) * 4;
-  // Size the config by the wider dtype so half_to_float reduces in the same
-  // order as the float path and gives bitwise-identical results.
-  constexpr int max_vec_size =
-      float4_size / std::max(sizeof(inscalar_t), sizeof(outscalar_t));
+  // Size the config by the widest type actually touched -- inscalar_t,
+  // outscalar_t, and the accscalar_t the reduction accumulates in (always
+  // float here) -- so same-dtype half, half_to_float, and same-dtype float
+  // all pick the same INNER_LOOP/outer_loop/local_size and therefore reduce
+  // in the same order and agree bitwise. Only comparing inscalar_t and
+  // outscalar_t (as before) still let same-dtype half (half/half) diverge
+  // from half_to_float (half/float), since accscalar_t -- float in both --
+  // was left out of the comparison.
+  constexpr int max_vec_size = float4_size /
+      std::max({sizeof(inscalar_t), sizeof(outscalar_t), sizeof(accscalar_t)});
   constexpr int INNER_LOOP = max_vec_size * 2;
 
   // decide vec_size: max_vec_size or 1
@@ -1772,10 +1778,11 @@ void spatial_softmax_backward(
   auto outer_size = output.numel() / (dim_size * inner_size);
 
   constexpr int float4_size = sizeof(float) * 4;
-  // Size the config by the wider dtype so half_to_float reduces in the same
-  // order as the float path and gives bitwise-identical results.
-  constexpr int max_vec_size =
-      float4_size / std::max(sizeof(inscalar_t), sizeof(outscalar_t));
+  // See the matching comment in spatial_softmax_forward: include
+  // accscalar_t in the max so same-dtype half, half_to_float, and
+  // same-dtype float all pick the same config.
+  constexpr int max_vec_size = float4_size /
+      std::max({sizeof(inscalar_t), sizeof(outscalar_t), sizeof(accscalar_t)});
   constexpr int INNER_LOOP = max_vec_size;
 
   // decide vec_size: max_vec_size or 1
